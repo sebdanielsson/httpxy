@@ -123,6 +123,8 @@ server.listen(3000, () => {
 
 ## Options
 
+Options passed to `proxy.web()` or `proxy.ws()` override the same options passed to `createProxyServer()`.
+
 | Option                  | Type                                   | Default    | Description                                                                 |
 | ----------------------- | -------------------------------------- | ---------- | --------------------------------------------------------------------------- |
 | `target`                | `string \| URL \| ProxyTargetDetailed` | —          | Target server URL                                                           |

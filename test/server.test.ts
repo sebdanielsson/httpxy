@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { createProxyServer, ProxyServer } from "../src/index.ts";
+import type { AddressInfo, Socket } from "node:net";
+import { createProxyServer, ProxyServer, type ProxyServerOptions } from "../src/index.ts";
 
 describe("ProxyServer", () => {
   let proxy: ProxyServer;
@@ -305,6 +305,77 @@ describe("ProxyServer", () => {
       // Forward-only ends the response
       expect(res.status).toBe(200);
       proxyServer.close();
+    });
+  });
+
+  describe.each(["web", "ws"] as const)("_createProxyFn option precedence (%s)", (type) => {
+    const servers: http.Server[] = [];
+
+    afterEach(() => {
+      for (const server of servers.splice(0)) {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+
+    async function listen(server: http.Server) {
+      servers.push(server);
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    // Replies with its name and the path it received. Without an `upgrade`
+    // listener, Node.js handles upgrade requests as regular requests, so `ws()`
+    // relays this as a non-upgrade response.
+    function upstream(name: string) {
+      return listen(http.createServer((req, res) => res.end(`${name} ${req.url}`)));
+    }
+
+    async function request(proxy: ProxyServer, opts: ProxyServerOptions) {
+      const server = http.createServer((req, res) => {
+        proxy.web(req, res, opts).catch(() => {});
+      });
+      server.on("upgrade", (req, socket, head) => {
+        proxy.ws(req, socket as Socket, opts, head).catch(() => {});
+      });
+      const url = await listen(server);
+      return new Promise<string>((resolve, reject) => {
+        const req = http.request(`${url}/foo`, {
+          headers: type === "ws" ? { connection: "Upgrade", upgrade: "websocket" } : {},
+        });
+        req.on("response", async (res) => {
+          let body = "";
+          for await (const chunk of res) body += chunk;
+          resolve(body);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    }
+
+    it("should let a per-request prependPath override the server default", async () => {
+      const a = await upstream("a");
+      proxy = createProxyServer({});
+
+      expect(await request(proxy, { target: `${a}/api`, prependPath: false })).toBe("a /foo");
+      expect(await request(proxy, { target: `${a}/api` })).toBe("a /api/foo");
+    });
+
+    it("should let a per-request target override the server target", async () => {
+      const a = await upstream("a");
+      const b = await upstream("b");
+      proxy = createProxyServer({ target: a });
+
+      expect(await request(proxy, { target: b })).toBe("b /foo");
+      expect(await request(proxy, {})).toBe("a /foo");
+    });
+
+    it("should apply server options the request does not set", async () => {
+      const a = await upstream("a");
+      proxy = createProxyServer({ target: `${a}/api`, prependPath: false });
+
+      expect(await request(proxy, {})).toBe("a /foo");
+      expect(await request(proxy, { prependPath: true })).toBe("a /api/foo");
     });
   });
 });
